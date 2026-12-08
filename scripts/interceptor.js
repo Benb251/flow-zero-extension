@@ -83,9 +83,9 @@
     const root = a.closest(".modal, [role='dialog'], .tile, [data-tile-id], [data-test-id='media-tile'], flow-tile-container, flow-video-tile, flow-image-tile") || a.parentElement?.parentElement?.parentElement || a;
     let hasVideoMarker = false;
     if (root && root !== document.body) {
-      if (root.querySelector("video") !== null) hasVideoMarker = true;
+      if (root.matches?.("flow-video-tile")||root.querySelector("flow-video-tile,video") !== null) hasVideoMarker = true;
       
-      const icons = root.querySelectorAll("i, span.material-symbols-outlined, span.material-icons");
+      const icons = root.querySelectorAll("mat-icon,i,.material-symbols-outlined,.material-icons,.google-symbols");
       for (const icon of icons) {
         const iconTxt = icon.textContent.toLowerCase().normalize("NFC").trim();
         if (iconTxt === "play_circle" || iconTxt === "play_arrow") hasVideoMarker = true;

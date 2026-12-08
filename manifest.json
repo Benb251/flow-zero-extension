@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
   "minimum_chrome_version": "116",
-  "name": "FlowZero - Flow Watermark Remover",
-  "version": "1.4.1",
-  "description": "Tiện ích 1-click tự động xóa watermark khi tải hình ảnh và video từ Google Flow (flow.google.com)",
+  "default_locale": "en",
+  "name": "__MSG_extName__",
+  "version": "1.5.0",
+  "description": "__MSG_extDescription__",
   "icons": {
     "16": "assets/icon16.png",
     "48": "assets/icon48.png",
@@ -12,7 +13,7 @@
   "action": {
     "default_popup": "popup/popup.html",
     "default_icon": "assets/icon48.png",
-    "default_title": "FlowZero Watermark Remover"
+    "default_title": "__MSG_extTitle__"
   },
   "background": {
     "service_worker": "scripts/background.js",
@@ -25,7 +26,15 @@
         "https://flow.google.com/*"
       ],
       "js": [
+        "lib/i18n.js",
+        "lib/bot-status.js",
         "scripts/content.js",
+        "lib/batch-media.js",
+        "lib/bot-tips.js",
+        "lib/bot-contact.js",
+        "scripts/bot-ui.js",
+        "lib/batch-file-core.js",
+        "scripts/bot-folder.js",
         "scripts/batch.js"
       ],
       "run_at": "document_start"

@@ -1,6 +1,7 @@
 /*
  * FlowZero Content Script - Google Flow UI Injector
- * Injects "FlowZero" download buttons with 1K, 2K, 4K (Ultra) quality menu on Google Flow images.
+ * Injects type-aware quick downloads: generated image qualities, uploaded
+ * image original, and video 720p via Flow native menus.
  */
 
 (() => {
@@ -20,6 +21,9 @@
 
   let isExtensionEnabled = false;
   let userFlowTier = "FREE";
+  let nativeInterceptSequence = 0;
+  const I18n = globalThis.FlowZeroI18n;
+  const t = (key, vars, fb) => I18n ? I18n.t(key, vars) : fb;
 
   function forwardStateToInterceptor(enabled) {
     const origin = window.location.origin && window.location.origin !== "null" ? window.location.origin : "*";
@@ -65,6 +69,10 @@
 
     if (event.data.type === "FLOWZERO_INTERCEPT_DOWNLOAD") {
       const { dataUrl: preloadedDataUrl, url, filename, mediaType } = event.data;
+      if (url && typeof url !== "string") return;
+      if (preloadedDataUrl && typeof preloadedDataUrl !== "string") return;
+      if (!preloadedDataUrl && !url) return;
+      nativeInterceptSequence++;
       const batchContext = window.__flowZeroBatchPending || null;
       if (batchContext) {
         batchContext.intercepts++;
@@ -72,9 +80,6 @@
           batchContext.settle({success:false,uncertain:true,error:"Multiple intercepts during batch item"});
         }
       }
-      if (url && typeof url !== "string") return;
-      if (preloadedDataUrl && typeof preloadedDataUrl !== "string") return;
-      if (!preloadedDataUrl && !url) return;
 
       if (!isExtensionEnabled) {
         // Just download directly without processing
@@ -102,16 +107,16 @@
       const taskId = "task_" + Date.now();
 
       if (isVideo) {
-        showToast("Đang chuẩn bị xử lý video WebCodecs...", "info", 0, 5);
+        showToast(t("content.preparingVideo", null, "Đang chuẩn bị xử lý video WebCodecs..."), "info", 0, 5);
       } else {
-        showToast("Đang tự động xóa watermark...", "info", 3500);
+        showToast(t("content.removingWatermark", null, "Đang tự động xóa watermark..."), "info", 3500);
       }
 
       try {
         let dataUrl = preloadedDataUrl;
         if (!isVideo && !dataUrl && url) {
           dataUrl = await urlToDataUrl(url);
-          if (!dataUrl) throw new Error("Không thể chuyển đổi dữ liệu từ liên kết");
+          if (!dataUrl) throw new Error(t("content.convertError", null, "Không thể chuyển đổi dữ liệu từ liên kết"));
         }
 
         const response = await new Promise((resolve) => {
@@ -123,6 +128,7 @@
               mediaUrl: url || undefined,
               mediaType: isVideo ? "video" : "image",
               taskId,
+              folderSessionId: batchContext?.folderSessionId || undefined,
               batchAttempt: batchContext ? {batchId:batchContext.batchId,attemptId:batchContext.attemptId} : undefined,
               filename: filename || (isVideo ? `flowzero_${Date.now()}.mp4` : `flowzero_${Date.now()}.png`)
             },
@@ -132,6 +138,10 @@
 
         if (response && response.success) {
           if (batchContext) batchContext.settle(response);
+          if (batchContext?.folderSessionId) {
+            showToast(t("content.savedFolderProgress", null, "Đã xử lý watermark · đang lưu vào thư mục đã chọn"), "info", 2500);
+            return;
+          }
           // V8 plan Phase 5 UI contract: only format video timing stats when
           // media is a video AND the video-only fields actually exist. Image
           // stats (ncc/mode/threshold/pos) must never render as
@@ -144,21 +154,22 @@
           const statsMsg = isNumericVideoStat
             ? ` (${response.stats.frames} frames, ${(response.stats.totalMs / 1000).toFixed(1)}s)`
             : "";
+          const kindLabel = t(isVideo ? "common.video" : "common.image", null, isVideo ? "video" : "ảnh");
           showToast(
             response.cleaned
-              ? `Đã xóa watermark & lưu ${isVideo ? "video" : "ảnh"} thành công!${statsMsg}`
-              : `Không tìm thấy logo · giữ ${isVideo ? "video" : "ảnh"} gốc`,
+              ? t("content.cleanedSaved", { kind: kindLabel, stats: statsMsg }, `Đã xóa watermark & lưu ${kindLabel} thành công!${statsMsg}`)
+              : t("content.noLogoKept", { kind: kindLabel }, `Không tìm thấy logo · giữ ${kindLabel} gốc`),
             response.cleaned ? "success" : "warning",
             4000
           );
         } else {
           if (batchContext) batchContext.settle({success:false,error:response?.error || "Processing failed"});
-          showToast("Lỗi khi xóa watermark: " + (response?.error || "Không thành công"), "error", 4000);
+          showToast(t("content.removeError", { error: response?.error || t("content.processingFailed", null, "Không thành công") }, "Lỗi khi xóa watermark: " + (response?.error || "Không thành công")), "error", 4000);
         }
       } catch (err) {
         if (batchContext) batchContext.settle({success:false,error:err.message});
         console.error("[FlowZero Content Message Error]:", err);
-        showToast("Lỗi xử lý tải: " + err.message, "error", 4000);
+        showToast(t("content.downloadError", { error: err.message }, "Lỗi xử lý tải: " + err.message), "error", 4000);
       }
     }
   });
@@ -170,265 +181,27 @@
     const style = document.createElement("style");
     style.id = "flowzero-styles";
     style.textContent = `
-      .${WRAPPER_CLASS} {
-        position: absolute;
-        top: 10px;
-        right: 120px;
-        /* Max int32: the wrapper lives INSIDE the card's own stacking
-           context, where native hover/click overlay layers of the flow.google
-           UI can sit above a plain 99999. Clicks must land on the button,
-           not fall through to the media preview handler. */
-        z-index: 2147483647;
-        pointer-events: auto;
-        display: inline-flex;
-        flex-direction: column;
-        align-items: flex-end;
-        user-select: none;
-        padding-top: 0px;
-        opacity: 0;
-        visibility: hidden;
-        transform: translateY(-6px);
-        transition: opacity 0.18s ease, transform 0.18s cubic-bezier(0.2, 0, 0, 1), visibility 0.18s;
-      }
-
-      .flowzero-container:hover > .${WRAPPER_CLASS} {
-        opacity: 1;
-        visibility: visible;
-        transform: translateY(0);
-      }
-
-      .flowzero-hidden {
-        display: none !important;
-      }
-
-      .flowzero-main-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 36px;
-        height: 36px;
-        padding: 0;
-        box-sizing: border-box;
-        background: rgba(230, 230, 230, 0.82);
-        color: #303238;
-        border: none;
-        border-radius: 10px;
-        cursor: pointer;
-        box-shadow: none;
-        pointer-events: auto;
-        transition: background 0.15s ease, transform 0.15s ease;
-      }
-
-      .flowzero-main-btn:hover {
-        background: rgba(218, 218, 218, 0.92);
-        transform: none;
-      }
-
-      .flowzero-main-btn:active {
-        background: rgba(205, 205, 205, 0.95);
-        transform: scale(0.96);
-      }
-
-      .flowzero-main-btn .flowzero-logo-icon {
-        width: 19px;
-        height: 19px;
-        display: block;
-        fill: currentColor;
-        transition: opacity 0.2s ease;
-      }
-
-      .flowzero-main-btn:hover .flowzero-logo-icon {
-        transform: none;
-      }
-
-      .flowzero-main-btn.is-loading {
-        pointer-events: none;
-      }
-
-      .flowzero-main-btn.is-loading .flowzero-logo-icon {
-        opacity: 0.7;
-        animation: flowzero-spin 1s linear infinite;
-      }
-
-      @keyframes flowzero-spin {
-        from { transform: rotate(0deg); }
-        to { transform: rotate(360deg); }
-      }
-
-      .flowzero-dropdown-menu {
-        position: absolute;
-        top: calc(100% + 8px);
-        bottom: auto;
-        right: 0;
-        width: 60px;
-        background: rgba(255, 255, 255, 0.15);
-        backdrop-filter: blur(24px) saturate(1.5);
-        -webkit-backdrop-filter: blur(24px) saturate(1.5);
-        border: none;
-        border-radius: 12px;
-        padding: 6px;
-        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.15);
-        opacity: 0;
-        visibility: hidden;
-        transform: translateY(-6px) scale(0.96);
-        transition: opacity 0.2s cubic-bezier(0.4, 0, 0.2, 1), transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), visibility 0.2s;
-        pointer-events: none;
-        display: flex;
-        flex-direction: column;
-      }
-
-      .flowzero-dropdown-menu::before {
-        content: "";
-        position: absolute;
-        top: -16px;
-        left: 0;
-        right: 0;
-        height: 20px;
-        background: transparent;
-        pointer-events: auto;
-      }
-
-      .${WRAPPER_CLASS}:hover .flowzero-dropdown-menu,
-      .flowzero-dropdown-menu:hover {
-        opacity: 1;
-        visibility: visible;
-        transform: translateY(0) scale(1);
-        pointer-events: auto;
-      }
-
-      .flowzero-menu-item {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 100%;
-        padding: 8px 4px;
-        background: transparent;
-        border: none;
-        border-radius: 8px;
-        color: #ffffff;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        font-size: 13px;
-        font-weight: 800;
-        cursor: pointer;
-        text-align: center;
-        transition: all 0.2s ease;
-        text-shadow: 0 1px 3px rgba(0,0,0,0.2);
-        white-space: nowrap;
-      }
-
-      .flowzero-menu-item:hover {
-        background: rgba(255, 255, 255, 0.25);
-        color: #ffffff;
-        box-shadow: 0 2px 8px rgba(0,0,0,0.1);
-      }
-
-      .flowzero-menu-item:active {
-        transform: scale(0.95);
-        background: rgba(255, 255, 255, 0.35);
-      }
-
-      .flowzero-toast {
-        position: fixed;
-        bottom: 24px;
-        left: 50%;
-        transform: translateX(-50%) translateY(20px);
-        z-index: 999999;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        background: rgba(15, 23, 42, 0.95);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border: 1px solid rgba(255, 255, 255, 0.15);
-        border-radius: 12px;
-        padding: 10px 16px;
-        box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.3);
-        color: #f8fafc;
-        font-size: 13px;
-        font-weight: 500;
-        pointer-events: none;
-        opacity: 0;
-        transition: opacity 0.3s ease, transform 0.3s ease;
-      }
-
-      .flowzero-toast-content {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-      }
-
-      .flowzero-toast-bar {
-        width: 100%;
-        height: 4px;
-        background: rgba(255, 255, 255, 0.1);
-        border-radius: 2px;
-        overflow: hidden;
-      }
-
-      .flowzero-toast-fill {
-        height: 100%;
-        background: linear-gradient(90deg, #a855f7, #ec4899);
-        transition: width 0.2s ease;
-      }
+      .${WRAPPER_CLASS}{position:absolute;top:10px;right:120px;z-index:2147483647;pointer-events:auto;display:inline-flex;flex-direction:column;align-items:flex-end;user-select:none;opacity:0;visibility:hidden;transform:translateY(-4px);transition:opacity .18s,transform .18s cubic-bezier(.22,1,.36,1),visibility .18s;font:12px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI Variable",system-ui,sans-serif}
+      .flowzero-container:hover>.${WRAPPER_CLASS},.${WRAPPER_CLASS}:focus-within{opacity:1;visibility:visible;transform:none}.flowzero-hidden{display:none!important}
+      .flowzero-main-btn{position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;box-sizing:border-box;background:linear-gradient(155deg,rgba(255,255,255,.16) 0%,rgba(28,31,38,.58) 38%,rgba(18,20,25,.68) 100%);backdrop-filter:blur(24px) saturate(1.85) brightness(1.05);-webkit-backdrop-filter:blur(24px) saturate(1.85) brightness(1.05);color:#f3f2ef;border:1px solid rgba(255,255,255,.24);border-radius:13px;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.32),inset 0 1px 1px rgba(255,255,255,.44),inset 0 -1px 1px rgba(255,255,255,.08);pointer-events:auto;transition:background .16s,border-color .16s,transform .16s}
+      .flowzero-main-btn:hover{background:linear-gradient(155deg,rgba(255,255,255,.24) 0%,rgba(36,40,48,.66) 38%,rgba(22,24,30,.74) 100%);border-color:rgba(255,255,255,.36)}.flowzero-main-btn:active{transform:scale(.95)}.flowzero-main-btn:focus-visible,.flowzero-menu-item:focus-visible{outline:none;box-shadow:0 0 0 1.5px rgba(243,242,239,.88),inset 0 1px 1px rgba(255,255,255,.45)}.flowzero-logo-icon{width:18px;height:18px;display:block;fill:currentColor}.flowzero-main-btn.is-loading{pointer-events:none;opacity:.7}.flowzero-main-btn.is-loading .flowzero-logo-icon{animation:flowzero-spin 1s linear infinite}@keyframes flowzero-spin{to{transform:rotate(360deg)}}
+      .flowzero-dropdown-menu{position:absolute;top:calc(100% + 5px);right:0;z-index:1;min-width:68px;box-sizing:border-box;background:linear-gradient(155deg,rgba(255,255,255,.14) 0%,rgba(28,31,38,.58) 32%,rgba(18,20,25,.68) 100%);border:1px solid rgba(255,255,255,.22);backdrop-filter:blur(28px) saturate(1.85) brightness(1.05);-webkit-backdrop-filter:blur(28px) saturate(1.85) brightness(1.05);border-radius:18px;padding:5px;gap:2px;box-shadow:0 16px 40px rgba(0,0,0,.42),inset 0 1px 1px rgba(255,255,255,.42),inset 1px 0 1px rgba(255,255,255,.14);opacity:0;visibility:hidden;transform:translateY(-4px);transition:opacity .16s,transform .16s cubic-bezier(.22,1,.36,1),visibility .16s;pointer-events:none;display:flex;flex-direction:column}
+      .flowzero-dropdown-menu:before{content:'';position:absolute;top:-14px;left:0;right:0;height:18px;pointer-events:auto}.${WRAPPER_CLASS}:hover .flowzero-dropdown-menu,.${WRAPPER_CLASS}:focus-within .flowzero-dropdown-menu{opacity:1;visibility:visible;transform:none;pointer-events:auto}
+      .flowzero-card-liquid{position:absolute;top:0;right:0;pointer-events:none;z-index:0;opacity:0;transition:opacity .16s}
+      .flowzero-card-glass{position:absolute;inset:0;background:linear-gradient(155deg,rgba(255,255,255,.15) 0%,rgba(28,31,38,.58) 34%,rgba(18,20,25,.68) 100%);backdrop-filter:blur(26px) saturate(1.85) brightness(1.05);-webkit-backdrop-filter:blur(26px) saturate(1.85) brightness(1.05);will-change:clip-path}
+      .flowzero-card-rim{position:absolute;inset:0;width:100%;height:100%;overflow:visible;filter:drop-shadow(0 12px 28px rgba(0,0,0,.38))}
+      .${WRAPPER_CLASS}.flowzero-liquid-fused .flowzero-card-liquid{opacity:1}
+      .${WRAPPER_CLASS}.flowzero-liquid-fused .flowzero-main-btn,.${WRAPPER_CLASS}.flowzero-liquid-fused .flowzero-dropdown-menu{background:transparent!important;border-color:transparent!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+      .flowzero-menu-item{display:flex;align-items:center;justify-content:center;width:100%;padding:7px 10px;background:transparent;border:0;border-radius:12px;color:#f3f2ef;font:600 12px/1.3 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI Variable",system-ui,sans-serif;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}.flowzero-menu-item:hover{background:rgba(243,242,239,.94);color:#141518}
+      @media(prefers-reduced-motion:reduce){.${WRAPPER_CLASS},.flowzero-dropdown-menu,.flowzero-main-btn,.flowzero-menu-item{transition:none}.flowzero-main-btn.is-loading .flowzero-logo-icon{animation:none}}
     `;
     document.head.appendChild(style);
   }
 
-  let toastHideTimer = null;
-
-  // Safe Toast Notification with DOM textContent and translateX(-50%) centering
-  function showToast(message, type = "info", duration = 3200, percent = null) {
-    let toast = document.querySelector(".flowzero-toast");
-    if (!toast) {
-      toast = document.createElement("div");
-      toast.className = "flowzero-toast";
-      document.body.appendChild(toast);
-    }
-
-    if (toastHideTimer) {
-      clearTimeout(toastHideTimer);
-      toastHideTimer = null;
-    }
-
-    toast.style.opacity = "1";
-    toast.style.transform = "translateX(-50%) translateY(0)";
-
-    const iconColor = type === "success" ? "#22c55e" : type === "error" ? "#ef4444" : type === "warning" ? "#f59e0b" : "#a855f7";
-    const iconSvg = type === "success" ? '<polyline points="20 6 9 17 4 12"></polyline>' :
-      type === "error" ? '<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line>' :
-      type === "warning" ? '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line>' :
-      '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>';
-
-    toast.textContent = "";
-
-    const contentDiv = document.createElement("div");
-    contentDiv.className = "flowzero-toast-content";
-    contentDiv.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="${iconColor}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">${iconSvg}</svg>`;
-
-    const textSpan = document.createElement("span");
-    textSpan.textContent = String(message || "");
-    contentDiv.appendChild(textSpan);
-
-    toast.appendChild(contentDiv);
-
-    if (typeof percent === "number") {
-      const barDiv = document.createElement("div");
-      barDiv.className = "flowzero-toast-bar";
-      const fillDiv = document.createElement("div");
-      fillDiv.className = "flowzero-toast-fill";
-      fillDiv.style.width = `${Math.min(100, Math.max(0, percent))}%`;
-      barDiv.appendChild(fillDiv);
-      toast.appendChild(barDiv);
-    }
-
-    if (duration > 0) {
-      toastHideTimer = setTimeout(() => {
-        toast.style.transition = "opacity 0.3s ease, transform 0.3s ease";
-        toast.style.opacity = "0";
-        toast.style.transform = "translateX(-50%) translateY(10px)";
-        setTimeout(() => toast.remove(), 300);
-      }, duration);
-    }
+  // Feed the mascot instead of creating the legacy page-level toast.
+  function showToast(message, type="info", duration=3200, percent=null) {
+    globalThis.FlowZeroBotStatus?.report({text:message,type,duration,percent,
+      busy:type==="info"&&(duration===0||/^(Đang |Đóng gói|Preparing|Removing|Packaging|Processing|Saving)/i.test(String(message))||/đang lưu|saving to/i.test(String(message)))});
   }
 
   // Split Google CDN size suffix (=s..., =w..., =...)
@@ -481,13 +254,15 @@
 
     const scope = container.closest(".modal, [role='dialog'], .tile, [data-tile-id], [data-test-id='media-tile']") || container;
     const video = scope.querySelector("video");
-    if (video) return video.currentSrc || video.src;
+    const videoSource=video?.currentSrc||video?.src||video?.querySelector("source[src]")?.src;
+    if(videoSource)return videoSource;
 
     if (container.tagName === "IMG" && container.src && !container.classList.contains("flowzero-logo-icon")) {
       return container.currentSrc || container.src;
     }
     const img = Array.from(scope.querySelectorAll("img")).find(i => !i.classList.contains("flowzero-logo-icon"));
     if (img) return img.currentSrc || img.src;
+    if(video?.poster)return video.poster;
 
     const bgImage = window.getComputedStyle(container).backgroundImage;
     if (bgImage && bgImage !== "none") {
@@ -710,7 +485,7 @@
     return null;
   }
 
-  async function triggerFlowNativeDownload(container, resolution = "2k") {
+  async function triggerFlowNativeDownload(container, resolution = "2k", batchContext = null) {
     const resUpper = resolution.toUpperCase();
     console.log("[FlowZero] Requested native resolution:", resUpper);
 
@@ -763,23 +538,22 @@
 
     // Activate the real menu-action host rather than only the visible <span>
     // label. On current Flow this opens 1K / 2K / 4K reliably.
+    const beforeDownload = nativeInterceptSequence;
+    if(batchContext)batchContext.nativeDispatchStarted=true;
     activateFlowMenuItem(downloadItem.actionEl);
 
     let subMenu = null;
-    const isUploadedImage = /\bUploaded image\b/i.test(getNormalizedMenuText(container));
     for (let i = 0; i < 15; i++) {
       await sleep(120);
-      subMenu = findResolutionMenu(resUpper, contextMenu);
-      if (subMenu) break;
-
-      // Uploads currently download directly when "Download" is clicked and do
-      // not show a resolution submenu. If the source menu closed, the native
-      // download was accepted; return success so executeDownload does not start
-      // the direct-fetch fallback as a duplicate download.
-      if (isUploadedImage && !isVisibleMenuElement(contextMenu)) {
-        console.log("[FlowZero] Native Download action triggered directly (no resolution submenu).");
+      // Uploaded assets may emit the original immediately, in every locale.
+      // An observed intercept proves dispatch; closing the menu does not.
+      if (nativeInterceptSequence > beforeDownload) {
+        if (batchContext) batchContext.nativeQuality = "original";
+        console.log("[FlowZero] Native direct download intercepted (no resolution submenu).");
         return true;
       }
+      subMenu = findResolutionMenu(resUpper, contextMenu);
+      if (subMenu) break;
     }
 
     if (!subMenu) {
@@ -806,7 +580,7 @@
     const disabledHost = targetSubItem.actionEl.closest('[aria-disabled="true"], [disabled], .mat-mdc-menu-item[aria-disabled="true"], .mat-menu-item[aria-disabled="true"]');
     if (disabledHost) {
       console.warn(`[FlowZero] Option ${resUpper} is disabled in Flow.`);
-      showToast(`Tùy chọn ${resUpper} không khả dụng cho tài khoản hiện tại`, "warning", 3500);
+      showToast(t("content.optionUnavailable", { res: resUpper }, `Tùy chọn ${resUpper} không khả dụng cho tài khoản hiện tại`), "warning", 3500);
       return false;
     }
 
@@ -816,119 +590,96 @@
     return true;
   }
 
-  async function executeDownload(btn, targetContainer, quality = "1k") {
-    const resKey = quality === "auto" ? "1k" : quality.toLowerCase();
-    if (resKey === "1080p") {
-      // 1080p watermark removal is disabled: the restore quality on 1080p
-      // renders does not meet the bar yet — only 720p is offered for video.
-      showToast("1080p hiện không khả dụng — vui lòng chọn 720p", "warning", 3500);
-      return;
-    }
-    const rawUrl = getImageUrl(targetContainer);
-    if (!rawUrl) {
-      showToast("Khởi tạo thất bại: Không tìm thấy liên kết", "error");
-      return;
-    }
-
-    btn.classList.add("is-loading");
-    try {
-      const isVideoBtn = resKey === "720p" || resKey === "1080p";
-      const isVideo = isVideoBtn || (rawUrl && rawUrl.includes(".mp4"));
-
-      // All image qualities (1K/2K/4K) route through Flow's native download
-      // menu on flow.google.com: the new CDN URL format no longer honors the
-      // legacy `=w1024` suffix rewrite, so a direct fetch silently returns the
-      // 512px preview instead of the requested resolution. The native menu is
-      // the only reliable path to full-resolution assets; the direct fetch
-      // below stays as fallback when the menu cannot be found.
-      if (["1k", "2k", "4k", "720p", "1080p"].includes(resKey)) {
-        if (isVideo) window._flowZeroPendingVideo = true;
-        const menuTriggered = await triggerFlowNativeDownload(targetContainer, resKey);
-        if (menuTriggered) {
-          setTimeout(() => btn.classList.remove("is-loading"), 3000);
-          return;
-        }
-        window._flowZeroPendingVideo = false;
-
-        // Never silently substitute the 512px preview for a requested image
-        // resolution. If native Flow selection fails, surface the failure so a
-        // 2K click cannot produce a misleading 512x512 file.
-        if (["1k", "2k", "4k"].includes(resKey)) {
-          showToast(`Không thể chọn ${resKey.toUpperCase()} trong menu Download của Flow`, "error", 4500);
-          return;
-        }
-      }
-
-      // Image downloads must have returned through Flow's native menu above so
-      // Flow can supply its canonical prompt/quality/timestamp filename. Never
-      // synthesize a flowzero_<quality>_<epoch>.png fallback for images.
-      if (!isVideo) {
-        showToast("Không lấy được tên/tệp ảnh native từ Google Flow", "error", 4500);
-        return;
-      }
-
-      const ext = "mp4";
-      const filename = `flowzero_${resKey}_${Date.now()}.${ext}`;
-      
-      let dataUrl = undefined;
-      let mediaUrl = undefined;
-
-      if (isVideo) {
-        if (rawUrl.startsWith("blob:")) {
-          dataUrl = await urlToDataUrl(rawUrl, "original");
-          mediaUrl = rawUrl;
-        } else {
-          mediaUrl = rawUrl;
-        }
-      } else {
-        dataUrl = await urlToDataUrl(rawUrl, resKey);
-        mediaUrl = rawUrl;
-      }
-
-      const response = await new Promise((resolve) => {
-        chrome.runtime.sendMessage(
-          {
-            action: isVideo ? "removeVideoWatermarkAndDownload" : "removeWatermarkAndDownload",
-            imageUrl: !isVideo ? dataUrl : undefined,
-            videoUrl: isVideo ? dataUrl : undefined,
-            mediaUrl: mediaUrl,
-            filename,
-            resolution: resKey
-          },
-          (res) => resolve(res || { success: false })
-        );
-      });
-
-      btn.classList.remove("is-loading");
-      if (response?.success) {
-        showToast("Đã xử lý thành công!", "success");
-      } else {
-        throw new Error(response?.error || "Lỗi xử lý");
-      }
-    } catch (err) {
-      btn.classList.remove("is-loading");
-      showToast(`Lỗi: ${err.message}`, "error");
-    }
+  function quickDownloadConfig(container){
+    const media=globalThis.FlowZeroBatchMedia,kind=media.cardKind(container),origin=media.originFromCard(container).origin;
+    return {kind,options:media.quickDownloadOptions({kind,origin})};
   }
-
-  function updateButtonsVisibility() {
-    const wrappers = document.querySelectorAll(`.${WRAPPER_CLASS}`);
-    const isUltra = userFlowTier.includes("PAYGATE_TIER_") && 
-                    !userFlowTier.includes("NOT_PAID") && 
-                    !userFlowTier.includes("PAYGATE_TIER_ONE");
-
-    wrappers.forEach((w) => {
-      w.classList.toggle("flowzero-hidden", !isExtensionEnabled);
-      const btn4k = w.querySelector('.flowzero-menu-item[data-quality="4k"]');
-      if (btn4k) {
-        if (isUltra) {
-          btn4k.classList.remove("flowzero-hidden");
-        } else {
-          btn4k.classList.add("flowzero-hidden");
-        }
+  function buildCardLiquidPath(w, th, bh, gap = 5) {
+    const tw = 36, tr = 13, br = 18, tx = Math.max(0, w - tw), by = th + gap;
+    const xJoin = Math.max(br, tx - 14);
+    const f = v => v.toFixed(1);
+    return `M${f(tx + tr)},0 L${f(w - tr)},0 Q${f(w)},0 ${f(w)},${f(tr)} L${f(w)},${f(th - tr)} `
+      + `C${f(w - 4.5)},${f(th + gap * 0.25)} ${f(w - 4.5)},${f(th + gap * 0.75)} ${f(w)},${f(by + br)} `
+      + `L${f(w)},${f(by + bh - br)} Q${f(w)},${f(by + bh)} ${f(w - br)},${f(by + bh)} `
+      + `L${f(br)},${f(by + bh)} Q0,${f(by + bh)} 0,${f(by + bh - br)} `
+      + `L0,${f(by + br)} Q0,${f(by)} ${f(br)},${f(by)} L${f(xJoin)},${f(by)} `
+      + `C${f(tx)},${f(by)} ${f(tx)},${f(by - gap * 0.3)} ${f(tx)},${f(th - tr)} `
+      + `L${f(tx)},${f(tr)} Q${f(tx)},0 ${f(tx + tr)},0 Z`;
+  }
+  function syncCardLiquid(wrapper, active) {
+    const liquid = wrapper.querySelector(".flowzero-card-liquid");
+    const main = wrapper.querySelector(".flowzero-main-btn");
+    const menu = wrapper.querySelector(".flowzero-dropdown-menu");
+    if (!liquid || !main || !menu) return;
+    if (!active) {
+      wrapper.classList.remove("flowzero-liquid-fused");
+      return;
+    }
+    const w = Math.max(36, menu.offsetWidth || 68), th = Math.max(36, main.offsetHeight || 36), bh = Math.max(40, menu.offsetHeight || 68), gap = 5;
+    liquid.style.width = w + "px";
+    liquid.style.height = (th + gap + bh) + "px";
+    const d = buildCardLiquidPath(w, th, bh, gap);
+    const glass = liquid.querySelector(".flowzero-card-glass");
+    const rimPath = liquid.querySelector(".flowzero-card-rim path");
+    if (glass) glass.style.clipPath = `path("${d}")`;
+    if (rimPath) rimPath.setAttribute("d", d);
+    wrapper.classList.add("flowzero-liquid-fused");
+  }
+  function syncQuickDownload(container,wrapper){
+    const config=quickDownloadConfig(container),locale=I18n?.getLocale?.()||"vi",key=config.kind+":"+config.options.join(",")+":"+locale;
+    wrapper.classList.toggle("flowzero-hidden",!isExtensionEnabled);
+    if(wrapper.dataset.quickConfig===key)return;
+    wrapper.dataset.quickConfig=key;wrapper.dataset.mediaKind=config.kind;
+    wrapper.replaceChildren();
+    wrapper.classList.remove("flowzero-liquid-fused");
+    const main=document.createElement("button");main.type="button";main.className="flowzero-main-btn";
+    const first=config.options[0],label=first==="original"?t("common.original",null,"Gốc"):first==="720p"?"720p":first.toUpperCase(),name=t(config.kind==="video"?"common.video":"common.image",null,config.kind==="video"?"video":"ảnh");
+    main.title=t("content.downloadTitle",{name,label},`Tải ${name} ${label}`);main.setAttribute("aria-label",main.title);
+    main.innerHTML='<svg class="flowzero-logo-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 17v4h14v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    main.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();void executeDownload(main,container,first);});
+    if(config.options.length>1||config.kind==="video"){
+      const liquid=document.createElement("div");liquid.className="flowzero-card-liquid";liquid.setAttribute("aria-hidden","true");
+      liquid.innerHTML='<div class="flowzero-card-glass"></div><svg class="flowzero-card-rim" aria-hidden="true"><path fill="none" stroke="rgba(255,255,255,.30)" stroke-width="1.25" stroke-linejoin="round"/></svg>';
+      wrapper.append(liquid);
+      const menu=document.createElement("div");menu.className="flowzero-dropdown-menu";menu.setAttribute("role","group");menu.setAttribute("aria-label",t("content.qualityAria",{name},`Chất lượng tải ${name}`));
+      for(const quality of config.options){
+        const qualityLabel=quality==="720p"?"720p":quality.toUpperCase();
+        const item=document.createElement("button");item.type="button";item.className="flowzero-menu-item";item.dataset.quality=quality;item.textContent=qualityLabel;item.setAttribute("aria-label",t("content.downloadTitle",{name,label:qualityLabel},`Tải ${name} ${qualityLabel}`));
+        item.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();void executeDownload(main,container,quality);});menu.append(item);
       }
+      wrapper.append(menu);
+      if(!wrapper.dataset.liquidBound){
+        wrapper.dataset.liquidBound="1";
+        wrapper.addEventListener("pointerenter",()=>syncCardLiquid(wrapper,true));
+        wrapper.addEventListener("focusin",()=>syncCardLiquid(wrapper,true));
+        wrapper.addEventListener("pointerleave",()=>requestAnimationFrame(()=>{if(!wrapper.matches(":hover")&&!wrapper.matches(":focus-within"))syncCardLiquid(wrapper,false);}));
+        wrapper.addEventListener("focusout",()=>requestAnimationFrame(()=>{if(!wrapper.matches(":hover")&&!wrapper.matches(":focus-within"))syncCardLiquid(wrapper,false);}));
+      }
+    }
+    wrapper.append(main);
+  }
+  async function executeDownload(btn,container,quality){
+    if(btn.classList.contains("is-loading"))return;
+    if(window.__flowZeroBatchPending){showToast(t("content.batchBusy",null,"Bot đang xử lý lượt tải. Chờ file hiện tại hoàn tất."),"warning");return;}
+    // Revalidate a virtualized card at click time; stale UI cannot request the
+    // image pipeline on video, or an image resolution on an uploaded original.
+    if(!isExtensionEnabled||!container.isConnected||!quickDownloadConfig(container).options.includes(quality))return;
+    if(!getImageUrl(container)){showToast(t("content.mediaMissing",null,"Không tìm thấy media trên thẻ này."),"error");return;}
+    window.dispatchEvent(new CustomEvent("flowzero:feature-used",{detail:"quickDownload"}));
+    btn.classList.add("is-loading");btn.setAttribute("aria-busy","true");
+    try{
+      window._flowZeroPendingVideo=quickDownloadConfig(container).kind==="video";
+      const triggered=await triggerFlowNativeDownload(container,quality);
+      if(!triggered){window._flowZeroPendingVideo=false;showToast(t("content.triggerFailed",null,"Không mở được lượt tải từ Flow. Hãy thử lại."),"error");}
+    }catch(error){window._flowZeroPendingVideo=false;showToast(error.message||t("content.genericDownloadError",null,"Không tải được media"),"error");}
+    finally{setTimeout(()=>{btn.classList.remove("is-loading");btn.removeAttribute("aria-busy");},1500);}
+  }
+  function updateButtonsVisibility(){
+    document.querySelectorAll(`.${WRAPPER_CLASS}`).forEach(wrapper=>{
+      const container=getCanonicalMediaContainer(wrapper.parentElement);if(container)syncQuickDownload(container,wrapper);
     });
   }
+  I18n?.onChange?.(() => updateButtonsVisibility());
 
   // Locate native top-right action cluster inside media card container
   function findNativeActionCluster(container) {
@@ -1140,7 +891,7 @@
         container.appendChild(primaryWrapper);
       }
 
-      positionFlowZeroWrapper(container, primaryWrapper);
+      syncQuickDownload(container,primaryWrapper);positionFlowZeroWrapper(container, primaryWrapper);
       return;
     }
 
@@ -1148,26 +899,7 @@
 
     const wrapper = document.createElement("div");
     wrapper.className = WRAPPER_CLASS;
-    wrapper.innerHTML = `
-      <div class="flowzero-dropdown-menu">
-        <button class="flowzero-menu-item" data-quality="1k">1K</button>
-        <button class="flowzero-menu-item" data-quality="2k">2K</button>
-        <button class="flowzero-menu-item" data-quality="4k">4K</button>
-        <div style="height: 1px; background: rgba(255,255,255,0.2); margin: 4px 2px;"></div>
-        <button class="flowzero-menu-item" data-quality="720p">720p</button>
-      </div>
-      <button class="flowzero-main-btn" title="Tải hình ảnh/video không watermark">
-        <svg class="flowzero-logo-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          <path d="M12 2C12.4 7.2 16.8 11.6 22 12C16.8 12.4 12.4 16.8 12 22C11.6 16.8 7.2 12.4 2 12C7.2 11.6 11.6 7.2 12 2Z" />
-        </svg>
-      </button>
-    `;
-
-    const mainBtn = wrapper.querySelector(".flowzero-main-btn");
-    mainBtn.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); executeDownload(mainBtn, container, "auto"); });
-    wrapper.querySelectorAll(".flowzero-menu-item").forEach(item => {
-      item.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); executeDownload(mainBtn, container, item.getAttribute("data-quality")); });
-    });
+    syncQuickDownload(container,wrapper);
 
     // Shield the native tile handlers from pointer activity on the wrapper:
     // the flow.google.com UI opens media previews on pointerdown/mousedown,
@@ -1200,7 +932,14 @@
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message.target === "content" && message.action === "videoProgress" && message.progress) {
-      showToast(message.progress.phase === "finalizing" ? "Đóng gói..." : `Đang xử lý (${message.progress.percent}%)`, "info", 0, message.progress.percent);
+      showToast(
+        message.progress.phase === "finalizing"
+          ? t("content.finalizingVideo", null, "Đóng gói...")
+          : t("content.processingPercent", { percent: message.progress.percent }, `Đang xử lý (${message.progress.percent}%)`),
+        "info",
+        0,
+        message.progress.percent
+      );
     }
   });
 
@@ -1211,27 +950,39 @@
     canonical: getCanonicalMediaContainer,
     source: getImageUrl,
     enabled: () => isExtensionEnabled,
-    trigger: async (container, kind, quality, batchId, attemptId) => {
+    trigger: async (container, kind, quality, batchId, attemptId, folderSessionId = null) => {
       if (!isExtensionEnabled || window.__flowZeroBatchPending) throw new Error("Batch not ready");
       const canonical = getCanonicalMediaContainer(container);
       if (!canonical || !canonical.isConnected || !getImageUrl(canonical)) throw new Error("Selected card unavailable");
       if ((kind === "video" && quality !== "720p") ||
-          (kind === "image" && !["1k","2k","4k"].includes(quality))) throw new Error("Invalid quality");
+          (kind === "image" && !["1k","2k","original"].includes(quality))) throw new Error("Invalid quality");
       let settle;
       const result = new Promise(resolve => { settle = resolve; });
       let settled = false;
-      const ctx = {batchId,attemptId,kind,intercepts:0,
+      const ctx = {batchId,attemptId,kind,folderSessionId,intercepts:0,nativeDispatchStarted:false,
         settle: (value) => { if (!settled) {settled=true;settle(value);} }};
       window.__flowZeroBatchPending = ctx;
       if (kind === "video") window._flowZeroPendingVideo = true;
       let triggered = false;
-      try { triggered = await triggerFlowNativeDownload(canonical, quality); }
+      try {
+        // A user can collapse the bot while Flow's menu is open. Reopen only
+        // before any Download action has been activated; never redispatch a file.
+        for(let i=0;i<2;i++){
+          triggered=await triggerFlowNativeDownload(canonical,quality,ctx);
+          if(triggered||ctx.nativeDispatchStarted||ctx.intercepts||!canonical.isConnected||!isExtensionEnabled)break;
+        }
+      }
       catch (error) { ctx.settle({success:false,error:error.message}); }
+      // A real intercept can race the menu adapter's timeout. Preserve its
+      // processing result instead of overwriting it with a guessed menu error.
+      if (!triggered && ctx.intercepts > 0) ctx.nativeQuality ||= "original";
+      triggered = triggered || ctx.intercepts > 0;
       if (!triggered) {
         ctx.settle({success:false,error:"Native menu did not confirm selection"});
         window._flowZeroPendingVideo = false;
       }
-      return {triggered,result};
+      return {triggered,retryable:!ctx.nativeDispatchStarted&&!ctx.intercepts,
+        result:result.then(value=>({...value,nativeQuality:ctx.nativeQuality||quality}))};
     },
     finish: (batchId,attemptId) => {
       const current = window.__flowZeroBatchPending;

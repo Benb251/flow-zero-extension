@@ -7,6 +7,15 @@
  */
 
 import { isAllowedFlowMediaUrl } from "../lib/flowzero-utils.js";
+import { putOutput } from "../lib/batch-output-store.js";
+
+async function stageBatchOutput(context, blob, kind, stats) {
+  const processed = kind === "image" ? stats?.touched : stats?.frames;
+  if (!Number.isFinite(processed) || processed <= 0 || !blob?.size || !blob.type.startsWith(kind + "/"))
+    throw new Error("Unverified batch output");
+  await putOutput({ ...context, blob, kind, cleaned: true, stats });
+  return { success: true, cleaned: true, outputId: context.id, stats };
+}
 
 // Helper to convert Blob to DataURL
 function blobToDataURL(blob) {
@@ -71,6 +80,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         if (result?.applied) {
           ctx.putImageData(imageData, 0, 0);
+          if (message.batchOutput) {
+            const blob = await new Promise((resolve, reject) => canvas.toBlob(
+              value => value ? resolve(value) : reject(new Error("Image encoding failed")), "image/png"));
+            sendResponse(await stageBatchOutput(message.batchOutput, blob, "image", { touched: result.touched, ncc: result.ncc }));
+            return;
+          }
           sendResponse({
             success:      true,
             cleaned:      true,
@@ -89,6 +104,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             },
           });
         } else {
+          if (message.batchOutput) {
+            sendResponse({ success: false, cleaned: false, error: "Không xác minh được watermark; chưa lưu file", reason: result?.reason });
+            return;
+          }
           sendResponse({
             success:      true,
             cleaned:      false,
@@ -160,6 +179,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
 
         if (result?.applied && result.blob) {
+          if (message.batchOutput) {
+            sendResponse(await stageBatchOutput(message.batchOutput, result.blob, "video", result.stats));
+            return;
+          }
           const cleanDataUrl = await blobToDataURL(result.blob);
           sendResponse({
             success: true,
@@ -168,6 +191,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             stats: result.stats,
           });
         } else {
+          if (message.batchOutput) {
+            sendResponse({ success: false, cleaned: false, error: "Không xác minh được watermark video; chưa lưu file", reason: result?.reason });
+            return;
+          }
           sendResponse({
             success: true,
             cleaned: false,

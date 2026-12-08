@@ -12,6 +12,9 @@ import {
   isVerifiedCleanOutput,
   planNativeDownloadAction
 } from "../lib/flowzero-utils.js";
+import { routeFolderMessage, requireFolderOwner, folderProject } from "../lib/batch-folder-router.js";
+import { pruneOutputs } from "../lib/batch-output-store.js";
+void pruneOutputs().catch(()=>{});
 
 const OFFSCREEN_DOCUMENT_PATH = "scripts/offscreen.html";
 const IMAGE_PROCESS_TIMEOUT_MS = 60_000;
@@ -104,8 +107,18 @@ async function blobToDataUrl(blob) {
 // worker suspension; the UI must explicitly resume or release it.
 let batchLeaseSerial = Promise.resolve();
 const FLOW_ORIGINS = new Set(["https://flow.google.com", "https://labs.google"]);
+const senderFlowUrl = (sender) => {
+  if (sender?.tab?.id == null) return null;
+  if (sender.frameId !== undefined && sender.frameId !== 0) return null;
+  for (const candidate of [sender.tab.url, sender.url]) {
+    if (typeof candidate === "string" && candidate.startsWith("https://")) return candidate;
+  }
+  return null;
+};
 const fromFlowTab = (sender) => {
-  try { return FLOW_ORIGINS.has(new URL(sender.tab?.url || "").origin); } catch (_) { return false; }
+  const url = senderFlowUrl(sender);
+  if (!url) return false;
+  try { return FLOW_ORIGINS.has(new URL(url).origin); } catch (_) { return false; }
 };
 function serializedLease(fn) {
   const result = batchLeaseSerial.then(fn, fn);
@@ -115,6 +128,14 @@ function serializedLease(fn) {
 
 // Main message listener
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if(message?.action==="batchTabContext"){
+    sendResponse(fromFlowTab(sender)?{ok:true,tabId:sender.tab.id}:{ok:false,error:"Invalid Flow tab"});return;
+  }
+  if (["batchOpenFolder", "folderThumbnail", "folderReady", "folderWrite", "folderRecover", "folderArm", "folderDisarm", "folderOutputInfo", "folderOutputChunk", "folderOutputBegin", "folderOutputFinish", "folderOutputReset"].includes(message?.action)) {
+    routeFolderMessage(message, sender).then(sendResponse,
+      error => sendResponse({ ok: false, error: error.message, uncertain: message.action === "folderWrite" }));
+    return true;
+  }
   if (message?.action === "batchAcquire" || message?.action === "batchRelease") {
     serializedLease(async () => {
       if (!fromFlowTab(sender)) return { ok:false, error:"Invalid Flow tab" };
@@ -180,6 +201,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           if (!fromFlowTab(sender) || !lease || lease.batchId !== message.batchAttempt.batchId || lease.tabId !== sender.tab?.id)
             throw new Error("Batch lease invalid");
         }
+        let batchOutput = null;
+        if (message.folderSessionId) {
+          if (!message.batchAttempt) throw new Error("Missing folder batch attempt");
+          await requireFolderOwner(message.folderSessionId, sender, message.batchAttempt.batchId);
+          const ready = await routeFolderMessage({ action: "folderReady", sessionId: message.folderSessionId,
+            batchId: message.batchAttempt.batchId }, sender);
+          if (!ready?.ok) throw new Error(ready?.error || "Folder writer unavailable");
+          batchOutput = { id: crypto.randomUUID(), sessionId: message.folderSessionId,
+            batchId: message.batchAttempt.batchId, attemptId: message.batchAttempt.attemptId,
+            filename: isVideoAction ? sanitizeFilename(filename,".mp4") : sanitizeFilename(filename,".png").replace(/(?:\.[^.]+)?$/, ".png") };
+        }
         const originTabId = sender.tab?.id;
 
         const selection = selectMediaSource(mediaUrl, videoUrl, imageUrl);
@@ -218,6 +250,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             fallbackDataUrl: selection.fallbackDataUrl,
             dataUrl: inputDataUrl,
             taskId,
+            batchOutput,
             originTabId
           }), VIDEO_PROCESS_TIMEOUT_MS, "Video watermark processing");
         } else {
@@ -226,12 +259,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             action: "processWatermark",
             dataUrl: inputDataUrl,
             mime,
+            batchOutput,
             originTabId
           }), IMAGE_PROCESS_TIMEOUT_MS, "Image watermark processing");
         }
 
         if (!offscreenResult || !offscreenResult.success) {
           throw new Error(offscreenResult?.error || "Offscreen processing failed");
+        }
+
+        if (batchOutput) {
+          // Offscreen stages only verified cleaned Blobs. Never initiate a
+          // browser download for a folder batch, even if the writer closes.
+          if (offscreenResult.cleaned !== true || offscreenResult.outputId !== batchOutput.id)
+            throw new Error("Watermark removal was not verified; file blocked");
+          const latest = await chrome.storage.local.get("flowzero_enabled");
+          if (latest.flowzero_enabled === false) throw new Error("FlowZero disabled");
+          await requireFolderOwner(message.folderSessionId, sender, message.batchAttempt.batchId);
+          sendResponse({ success: true, cleaned: true, outputId: batchOutput.id,
+            filename: isVideoAction ? sanitizeFilename(filename, ".mp4") :
+              sanitizeFilename(filename, ".png").replace(/(?:\.[^.]+)?$/, ".png"),
+            batchAttempt: message.batchAttempt, stats: offscreenResult.stats });
+          return;
         }
 
         if (message.action === "cleanWatermark") {
@@ -301,6 +350,19 @@ chrome.downloads.onCreated.addListener(async (item) => {
 
   // Keep the v1.3.1 Flow-origin scope guard (exact host check, not just prefix).
   if (!isAllowedFlowDownloadReferrer(item.referrer)) return;
+
+  const activeFolder=(await chrome.storage.session.get("flowzero_folder_active")).flowzero_folder_active;
+  if(activeFolder?.expiresAt>Date.now()) {
+    // A folder batch must never fall back to Chrome's per-file Save As path.
+    // If a native navigation escaped the page interceptor, quarantine it.
+    const nativeTab=await chrome.tabs.get(activeFolder.flowTabId).catch(()=>null);
+    if(nativeTab && folderProject(nativeTab.url)===activeFolder.project && folderProject(item.referrer)===activeFolder.project &&
+       (item.url.startsWith("blob:") || isAllowedFlowMediaUrl(item.finalUrl||item.url))) {
+      await discardNativeDownload(item.id);
+      await chrome.tabs.sendMessage(activeFolder.flowTabId,{action:"batchNativeEscaped",...activeFolder}).catch(()=>{});
+      return;
+    }
+  }
 
   const targetUrl = item.finalUrl || item.url;
 
@@ -403,4 +465,3 @@ chrome.runtime.onInstalled.addListener(() => {
   const ver = chrome.runtime.getManifest().version;
   console.log(`[FlowZero] Extension v${ver} installed and ready.`);
 });
-

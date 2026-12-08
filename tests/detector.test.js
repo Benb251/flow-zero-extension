@@ -221,3 +221,145 @@ test("V8 detector — diagnostics contract (typed result fields)", async () => {
     EXACT_PROFILE_TRUST_FLOOR,
   ].includes(rejected.threshold));
 });
+
+test("V8 detector — 2026 proportional 1K anchor with diagonal shadow is detected and removed", async () => {
+  const img = makeImage();
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const t = Math.min(1, Math.max(0, (x + y - 1665) / 30));
+      const shade = Math.round(175 - 130 * t);
+      const p = (y * W + x) * 4;
+      img.data[p] = shade;
+      img.data[p + 1] = shade;
+      img.data[p + 2] = shade;
+      img.data[p + 3] = 255;
+    }
+  }
+  const mask68 = Remover.getVideoMask(68, 68);
+  stampStar(img, mask68, 819, 819, 1.0);
+
+  const result = await Remover.process(img);
+
+  assert.equal(result.applied, true);
+  assert.equal(result.mode, "proportional-anchor");
+  assert.ok(Math.abs(result.pos.x - 819) <= 2, `pos.x ${result.pos.x} should be ~819`);
+  assert.ok(Math.abs(result.pos.y - 819) <= 2, `pos.y ${result.pos.y} should be ~819`);
+  assert.ok(Math.abs(result.pos.w - 68) <= 2, `pos.w ${result.pos.w} should be ~68`);
+  assert.ok(result.touched > 0);
+
+  let maxErr = 0, lapSqSum = 0, lapCount = 0;
+  for (let y = 819; y < 819 + 68; y++) {
+    for (let x = 819; x < 819 + 68; x++) {
+      const t = Math.min(1, Math.max(0, (x + y - 1665) / 30));
+      const expected = Math.round(175 - 130 * t);
+      const p = (y * W + x) * 4;
+      maxErr = Math.max(maxErr, Math.abs(img.data[p] - expected));
+      const lap = 4 * img.data[p] - img.data[p - 4] - img.data[p + 4] - img.data[p - W * 4] - img.data[p + W * 4];
+      lapSqSum += lap * lap;
+      lapCount++;
+    }
+  }
+  const lapRms = Math.sqrt(lapSqSum / lapCount);
+  assert.ok(maxErr <= 12, `max rim deviation ${maxErr} must stay small`);
+  assert.ok(lapRms < 3.0, `rim Laplacian RMS ${lapRms.toFixed(2)} must stay < 3.0`);
+});
+
+test("V8 detector — 2026 proportional 2K anchor with diagonal shadow and 132px scale is detected and removed", async () => {
+  const W2 = 2048, H2 = 2048;
+  const img = { width: W2, height: H2, data: new Uint8ClampedArray(W2 * H2 * 4) };
+  for (let y = 0; y < H2; y++) {
+    for (let x = 0; x < W2; x++) {
+      const t = Math.min(1, Math.max(0, (x + y - 3330) / 60));
+      const shade = Math.round(175 - 130 * t);
+      const p = (y * W2 + x) * 4;
+      img.data[p] = shade;
+      img.data[p + 1] = shade;
+      img.data[p + 2] = shade;
+      img.data[p + 3] = 255;
+    }
+  }
+  const mask132 = Remover.getVideoMask(132, 132);
+  for (let j = 0; j < mask132.h; j++) {
+    for (let i = 0; i < mask132.w; i++) {
+      const a = mask132.data[j * mask132.w + i];
+      if (a <= 0) continue;
+      const p = ((1640 + j) * W2 + (1640 + i)) * 4;
+      for (let c = 0; c < 3; c++) {
+        img.data[p + c] = img.data[p + c] * (1 - a) + 255 * a;
+      }
+    }
+  }
+
+  const result = await Remover.process(img);
+
+  assert.equal(result.applied, true);
+  assert.equal(result.mode, "proportional-anchor");
+  assert.ok(Math.abs(result.pos.x - 1640) <= 3, `pos.x ${result.pos.x} should be ~1640`);
+  assert.ok(Math.abs(result.pos.y - 1640) <= 3, `pos.y ${result.pos.y} should be ~1640`);
+  assert.ok(Math.abs(result.pos.w - 132) <= 4, `pos.w ${result.pos.w} should be ~132`);
+  assert.ok(result.touched > 0);
+});
+
+test("V8 detector — non-table 2K dimension with diagonal shadow falls back to proportional anchor", async () => {
+  const W2 = 2000, H2 = 2000;
+  const img = { width: W2, height: H2, data: new Uint8ClampedArray(W2 * H2 * 4) };
+  for (let y = 0; y < H2; y++) {
+    for (let x = 0; x < W2; x++) {
+      const t = Math.min(1, Math.max(0, (x + y - 3260) / 60));
+      const shade = Math.round(175 - 130 * t);
+      const p = (y * W2 + x) * 4;
+      img.data[p] = shade;
+      img.data[p + 1] = shade;
+      img.data[p + 2] = shade;
+      img.data[p + 3] = 255;
+    }
+  }
+  const mask133 = Remover.getVideoMask(133, 133);
+  for (let j = 0; j < mask133.h; j++) {
+    for (let i = 0; i < mask133.w; i++) {
+      const a = mask133.data[j * mask133.w + i];
+      if (a <= 0) continue;
+      const p = ((1600 + j) * W2 + (1600 + i)) * 4;
+      for (let c = 0; c < 3; c++) {
+        img.data[p + c] = img.data[p + c] * (1 - a) + 255 * a;
+      }
+    }
+  }
+
+  const result = await Remover.process(img);
+
+  assert.equal(result.applied, true);
+  assert.equal(result.mode, "proportional-anchor");
+  assert.ok(Math.abs(result.pos.x - 1600) <= 3, `pos.x ${result.pos.x} should be ~1600`);
+  assert.ok(Math.abs(result.pos.y - 1600) <= 3, `pos.y ${result.pos.y} should be ~1600`);
+  assert.ok(result.touched > 0);
+});
+
+test("V8 detector — busy fur-like background with diagonal shadow detects 2026 proportional 1K star", async () => {
+  const img = makeImage();
+  const rand = mulberry32(20261207);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const t = Math.min(1, Math.max(0, (x + y - 1665) / 20));
+      const base = 170 - 110 * t;
+      const furStreak = Math.sin(x * 0.45 + y * 0.35) * 45;
+      const noise = (rand() * 2 - 1) * 28;
+      const v = Math.max(0, Math.min(255, Math.round(base + furStreak + noise)));
+      const p = (y * W + x) * 4;
+      img.data[p] = v;
+      img.data[p + 1] = v;
+      img.data[p + 2] = v;
+      img.data[p + 3] = 255;
+    }
+  }
+  const mask68 = Remover.getVideoMask(68, 68);
+  stampStar(img, mask68, 819, 819, 1.0);
+
+  const result = await Remover.process(img);
+
+  assert.equal(result.applied, true);
+  assert.equal(result.mode, "proportional-anchor");
+  assert.ok(Math.abs(result.pos.x - 819) <= 2, `pos.x ${result.pos.x} should be ~819`);
+  assert.ok(Math.abs(result.pos.y - 819) <= 2, `pos.y ${result.pos.y} should be ~819`);
+  assert.ok(result.touched > 0);
+});

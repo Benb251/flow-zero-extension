@@ -7,8 +7,8 @@ Tài liệu này hướng dẫn từng bước để tải tiện ích **FlowZer
 ## 📦 1. File Đóng Gói (ZIP Package)
 
 File ZIP chuẩn bị tải lên Chrome Web Store đã được tự động tạo sẵn:
-* **Tên file:** `FlowZero-ChromeWebStore-v1.3.0.zip`
-* **Vị trí:** `d:\Tool\toby-extention\flow-zero-extension\FlowZero-ChromeWebStore-v1.3.0.zip`
+* **Tên file:** `FlowZero-ChromeWebStore-v1.5.0.zip`
+* **Vị trí:** `d:\Tool\FlowZero\flow-zero-extension\FlowZero-ChromeWebStore-v1.5.0.zip`
 
 > 💡 **Mẹo:** Nếu bạn có chỉnh sửa code sau này, chỉ cần chạy lệnh:
 > ```bash
@@ -23,7 +23,7 @@ File ZIP chuẩn bị tải lên Chrome Web Store đã được tự động t�
 1. Truy cập [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole).
 2. Đăng nhập bằng tài khoản Google Developer của bạn.
 3. Nhấp vào nút **New item** (Mục mới) ở góc trên bên phải.
-4. Kéo thả hoặc chọn file **`FlowZero-ChromeWebStore-v1.3.0.zip`**.
+4. Kéo thả hoặc chọn file **`FlowZero-ChromeWebStore-v1.5.0.zip`**.
 
 ---
 
@@ -40,10 +40,10 @@ File ZIP chuẩn bị tải lên Chrome Web Store đã được tự động t�
   FlowZero là tiện ích mở rộng giúp tự động loại bỏ watermark khỏi hình ảnh và video khi sử dụng Google Flow (labs.google).
 
   ✨ TÍNH NĂNG NỔI BẬT:
-  - 📸 Tự động xóa watermark hình ảnh (độ phân giải 1K / 2K / 4K).
-  - 🎬 Tự động xóa watermark video bằng công nghệ mã hóa WebCodecs cục bộ trên trình duyệt.
+  - 📸 Tự động xóa watermark hình ảnh (độ phân giải 1K / 2K hoặc bản Gốc cho ảnh tải lên) và loại bỏ metadata C2PA.
+  - 🎬 Tự động xóa watermark video (720p) bằng công nghệ WebCodecs cục bộ trên trình duyệt.
   - 🎵 Giữ nguyên âm thanh gốc của video.
-  - ⚡ Tối ưu bộ nhớ, xử lý trực tiếp không qua server trung gian.
+  - 🧊 Giao diện Liquid Glass tích hợp trên Flow: chọn & tải hàng loạt về thư mục máy, lưới hiển thị đúng tỷ lệ gốc.
   - 🔒 Bảo mật tuyệt đối: 100% dữ liệu được xử lý trực tiếp trên máy tính người dùng.
 
   🚀 HƯỚNG DẪN SỬ DỤNG:
