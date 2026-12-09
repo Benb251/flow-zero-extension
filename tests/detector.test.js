@@ -363,3 +363,119 @@ test("V8 detector — busy fur-like background with diagonal shadow detects 2026
   assert.ok(Math.abs(result.pos.y - 819) <= 2, `pos.y ${result.pos.y} should be ~819`);
   assert.ok(result.touched > 0);
 });
+
+function makeImageSized(w, h) {
+  return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+}
+
+function stampStarAt(img, mask, x, y, opacity = 1.0, starLum = 255) {
+  for (let j = 0; j < mask.h; j++) {
+    for (let i = 0; i < mask.w; i++) {
+      const a = mask.data[j * mask.w + i] * opacity;
+      if (a <= 0) continue;
+      const p = ((y + j) * img.width + (x + i)) * 4;
+      for (let c = 0; c < 3; c++) {
+        img.data[p + c] = img.data[p + c] * (1 - a) + starLum * a;
+      }
+    }
+  }
+}
+
+test("V8 detector — 2:3 proportional star beats small 16px corner distractor", async () => {
+  const w = 682, h = 1024;
+  const img = makeImageSized(w, h);
+  fill(img, 95);
+
+  const mask16 = Remover.getVideoMask(16, 16);
+  stampStarAt(img, mask16, 526, 667, 0.9, 255);
+
+  // Real 2:3 proportional Flow watermark: round(682*48/720)=45, margin=91 -> (546, 888)
+  const mask45 = Remover.getVideoMask(45, 45);
+  stampStarAt(img, mask45, 546, 888, 0.9, 255);
+
+  const result = await Remover.process(img);
+
+  assert.equal(result.applied, true);
+  assert.equal(result.mode, "proportional-anchor");
+  assert.ok(Math.abs(result.pos.x - 546) <= 3, `pos.x ${result.pos.x} should be ~546`);
+  assert.ok(Math.abs(result.pos.y - 888) <= 3, `pos.y ${result.pos.y} should be ~888`);
+  assert.ok(result.pos.w >= 42 && result.pos.w <= 48, `pos.w ${result.pos.w} should be ~45`);
+});
+
+test("V8 detector — extreme 1:4 and 4:1 aspect ratios detect proportional watermark", async () => {
+  for (const [w, h] of [[256, 1024], [1024, 256]]) {
+    const img = makeImageSized(w, h);
+    fill(img, 90);
+    const sz = Math.round(256 * 48 / 720); // 17
+    const margin = Math.round(256 * 96 / 720); // 34
+    const x = w - sz - margin;
+    const y = h - sz - margin;
+    const mask = Remover.getVideoMask(sz, sz);
+    stampStarAt(img, mask, x, y, 1.0, 255);
+
+    const result = await Remover.process(img);
+
+    assert.equal(result.applied, true, `expected detection for ${w}x${h}`);
+    assert.equal(result.mode, "proportional-anchor", `expected proportional-anchor for ${w}x${h}`);
+    assert.ok(Math.abs(result.pos.x - x) <= 2, `${w}x${h} pos.x ${result.pos.x} should be ~${x}`);
+    assert.ok(Math.abs(result.pos.y - y) <= 2, `${w}x${h} pos.y ${result.pos.y} should be ~${y}`);
+  }
+});
+
+test("V8 detector — clean 3:2 image with soft 18px patch in corner is not false-positived", async () => {
+  const w = 1024, h = 682;
+  const img = makeImageSized(w, h);
+  fill(img, 110);
+  const cx = 860, cy = 650, r = 9;
+  for (let y = cy - 12; y <= cy + 12; y++) {
+    for (let x = cx - 12; x <= cx + 12; x++) {
+      const dist = Math.hypot(x - cx, y - cy);
+      if (dist > r) continue;
+      const boost = Math.round(35 * Math.cos((dist / r) * (Math.PI / 2)));
+      const p = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) img.data[p + c] = Math.min(255, img.data[p + c] + boost);
+    }
+  }
+
+  const result = await Remover.process(img);
+
+  assert.equal(result.applied, false);
+  assert.equal(result.reason, "watermark_not_found");
+});
+
+test("V8 detector — 2K 3:2 image with sharp horizon transition restores 91px star without dark V rim", async () => {
+  const w = 2048, h = 1365;
+  const img = makeImageSized(w, h);
+  for (let y = 0; y < h; y++) {
+    const shade = y < 1138 ? 35 : 135;
+    for (let x = 0; x < w; x++) {
+      const p = (y * w + x) * 4;
+      img.data[p] = shade;
+      img.data[p + 1] = shade;
+      img.data[p + 2] = shade;
+      img.data[p + 3] = 255;
+    }
+  }
+
+  // Real 3:2 2K proportional watermark: round(1365*48/720)=91, margin=round(1365*96/720)=182
+  // x = 2048 - 91 - 182 = 1775, y = 1365 - 91 - 182 = 1092
+  const mask91 = Remover.getVideoMask(91, 91);
+  stampStarAt(img, mask91, 1775, 1092, 1.0, 255);
+
+  const result = await Remover.process(img);
+
+  assert.equal(result.applied, true);
+  assert.equal(result.mode, "proportional-anchor");
+  assert.ok(Math.abs(result.pos.x - 1775) <= 2, `pos.x ${result.pos.x} should be ~1775`);
+  assert.ok(Math.abs(result.pos.y - 1092) <= 2, `pos.y ${result.pos.y} should be ~1092`);
+  assert.ok(Math.abs(result.pos.w - 91) <= 2, `pos.w ${result.pos.w} should be ~91`);
+
+  let maxLowerErr = 0;
+  for (let y = 1144; y < 1092 + 91; y++) {
+    for (let x = 1775; x < 1775 + 91; x++) {
+      const p = (y * w + x) * 4;
+      maxLowerErr = Math.max(maxLowerErr, Math.abs(img.data[p] - 135));
+    }
+  }
+  assert.ok(maxLowerErr <= 12, `lower-half max deviation ${maxLowerErr} must stay <= 12`);
+});

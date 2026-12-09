@@ -333,7 +333,8 @@
     }
     const cards = new Set(Array.from(document.querySelectorAll(CARD_SELECTOR)).map(canonical).filter(Boolean));
     for(const card of cards) {
-      if(!card.isConnected || card.getBoundingClientRect().width < 80) continue;
+      const rect=card.isConnected?card.getBoundingClientRect():null;
+      if(!rect || Math.max(rect.width,rect.height)<80 || Math.min(rect.width,rect.height)<24) continue;
       if(!bridge()?.source?.(card)) continue;
       const id=identity(card), existing=Array.from(card.children).find(c=>c.classList?.contains("flowzero-batch-checkbox"));
       card.classList.add("flowzero-selectable-card");

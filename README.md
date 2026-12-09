@@ -239,13 +239,13 @@ flow-zero-extension/
 
 ## 📦 Release hiện tại
 
-**Stable:** [`v1.5.0`](https://github.com/Benb251/flow-zero-extension/releases/tag/v1.5.0)
+**Stable:** [`v1.5.1`](https://github.com/Benb251/flow-zero-extension/releases/tag/v1.5.1)
 
 Release asset:
 
 ```text
-FlowZero-ChromeWebStore-v1.5.0.zip
-SHA256: 39F6F92D375047E88582F382D2A800381DEF65436B3F8965B0A3B81E1A251C0B
+FlowZero-ChromeWebStore-v1.5.1.zip
+SHA256: 1BD37D86EAA3CA21E12BD1AB8B6D3E3F1268C5D3CB4ABA0D7D44B0640734405E
 ```
 
 Xem toàn bộ lịch sử phát hành tại [**GitHub Releases**](https://github.com/Benb251/flow-zero-extension/releases).

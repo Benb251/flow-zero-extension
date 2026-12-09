@@ -69,6 +69,9 @@ test("project identity ignores editor navigation and search, separates different
   assert.equal(media.projectKey("https://flow.google.com/project/abc/edit/123?filter=image"),"https://flow.google.com/project/abc");
   assert.notEqual(media.projectKey("https://flow.google.com/project/abc"),media.projectKey("https://flow.google.com/project/def"));
   assert.equal(media.visible({width:200,height:100,top:1000,bottom:1100,left:0,right:200},800,600),false);
+  assert.equal(media.visible({width:40,height:320,top:10,bottom:330,left:10,right:50},800,600),true);
+  assert.equal(media.visible({width:320,height:40,top:10,bottom:50,left:10,right:330},800,600),true);
+  assert.equal(media.visible({width:20,height:20,top:10,bottom:30,left:10,right:30},800,600),false);
 });
 test("video result deadline covers ten-minute processing and media acquisition", () => {
   assert.ok(media.resultTimeout("video")>10*60*1000+45000);

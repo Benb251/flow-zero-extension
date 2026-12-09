@@ -11,7 +11,7 @@ const projectRoot = path.resolve(__dirname, "..");
 
 const manifestPath = path.join(projectRoot, "manifest.json");
 const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-const version = manifest.version || "1.5.0";
+const version = manifest.version || "1.5.1";
 const zipName = `FlowZero-ChromeWebStore-v${version}.zip`;
 const zipPath = path.join(projectRoot, zipName);
 

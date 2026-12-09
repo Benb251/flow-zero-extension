@@ -729,8 +729,8 @@
       if (parentRect.width === 0 || parentRect.height === 0) continue;
 
       // Validate cluster compactness: reject broad overlays or tall full-card containers
-      const maxClusterWidth = Math.min(220, cardRect.width * 0.7);
-      const maxClusterHeight = Math.min(60, cardRect.height * 0.35);
+      const maxClusterWidth = Math.min(220, Math.max(cardRect.width * 0.7, Math.min(cardRect.width, 160)));
+      const maxClusterHeight = Math.min(60, Math.max(cardRect.height * 0.35, Math.min(cardRect.height, 48)));
 
       if (parentRect.width > maxClusterWidth || parentRect.height > maxClusterHeight) {
         continue;
@@ -804,22 +804,34 @@
           }
         }
 
-        const computedRight = Math.max(8, Math.round(cardRect.right - clusterRect.left + GAP));
+        const hasRoomLeft = (clusterRect.left - cardRect.left) >= (BUTTON_SIZE + GAP + 4);
+        const maxRight = Math.max(6, Math.floor(cardRect.width - BUTTON_SIZE - 6));
 
+        let computedRight;
         let computedTop;
-        const layoutTop = referenceButton ? getLayoutTopWithin(container, referenceButton) : null;
 
-        if (layoutTop !== null) {
-          const buttonHeight = referenceButton.offsetHeight || BUTTON_SIZE;
-          const verticalCenterOffset = (buttonHeight - BUTTON_SIZE) / 2;
-          computedTop = Math.max(4, Math.round(layoutTop + verticalCenterOffset));
+        if (hasRoomLeft) {
+          computedRight = Math.min(maxRight, Math.max(8, Math.round(cardRect.right - clusterRect.left + GAP)));
+          const layoutTop = referenceButton ? getLayoutTopWithin(container, referenceButton) : null;
+
+          if (layoutTop !== null) {
+            const buttonHeight = referenceButton.offsetHeight || BUTTON_SIZE;
+            const verticalCenterOffset = (buttonHeight - BUTTON_SIZE) / 2;
+            computedTop = Math.max(4, Math.round(layoutTop + verticalCenterOffset));
+          } else {
+            // Fallback to bounding rect if offsetParent chain cannot resolve to container
+            const verticalRect = referenceButton
+              ? referenceButton.getBoundingClientRect()
+              : clusterRect;
+            const verticalCenterOffset = (verticalRect.height - BUTTON_SIZE) / 2;
+            computedTop = Math.max(4, Math.round(verticalRect.top - cardRect.top + verticalCenterOffset));
+          }
         } else {
-          // Fallback to bounding rect if offsetParent chain cannot resolve to container
-          const verticalRect = referenceButton
-            ? referenceButton.getBoundingClientRect()
-            : clusterRect;
-          const verticalCenterOffset = (verticalRect.height - BUTTON_SIZE) / 2;
-          computedTop = Math.max(4, Math.round(verticalRect.top - cardRect.top + verticalCenterOffset));
+          // Narrow tile (e.g. 1:4 / 1:8): native cluster spans top width, so place cleanly below it
+          const clusterTop = getLayoutTopWithin(container, cluster);
+          const clusterHeight = cluster.offsetHeight || clusterRect.height || BUTTON_SIZE;
+          computedTop = Math.max(4, Math.round((clusterTop !== null ? clusterTop : (clusterRect.top - cardRect.top)) + clusterHeight + GAP));
+          computedRight = Math.max(6, Math.min(maxRight, Math.round(cardRect.right - clusterRect.right)));
         }
 
         wrapper.style.top = `${computedTop}px`;
@@ -830,9 +842,13 @@
       }
     }
 
-    // Safe isolated fallback position near top-right
+    // Safe isolated fallback position near top-right, clamped inside narrow cards
+    const fallbackRect = container.getBoundingClientRect();
+    const maxFallbackRight = fallbackRect.width > 0
+      ? Math.max(6, Math.floor(fallbackRect.width - BUTTON_SIZE - 6))
+      : FALLBACK_RIGHT;
     wrapper.style.top = `${FALLBACK_TOP}px`;
-    wrapper.style.right = `${FALLBACK_RIGHT}px`;
+    wrapper.style.right = `${Math.min(FALLBACK_RIGHT, maxFallbackRight)}px`;
     wrapper.style.bottom = "auto";
     wrapper.style.left = "auto";
   }
@@ -924,7 +940,7 @@
       if (!container || seen.has(container)) return;
       seen.add(container);
 
-      if (container.offsetWidth > 80 && container.offsetHeight > 80) {
+      if (Math.max(container.offsetWidth, container.offsetHeight) >= 80 && Math.min(container.offsetWidth, container.offsetHeight) >= 24) {
         injectButtonInto(container);
       }
     });

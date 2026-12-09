@@ -1107,7 +1107,7 @@
         let best=0;
         for(let c=1;c<cols;c++)if(heights[c]<heights[best])best=c;
         buckets[best].push(entry.card);
-        heights[best]+=1/clamp(entry.ratio||1.33,.45,2.5)+.08;
+        heights[best]+=1/clamp(entry.ratio||1.33,.20,4.5)+.08;
       }
       const existing=Array.from(targetGrid.children).filter(el=>el.classList?.contains("media-col"));
       const colEls=[];
